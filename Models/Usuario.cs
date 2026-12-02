@@ -14,6 +14,19 @@ public class Usuario
 
 public record LoginRequest(string Email, string Password);
 
+public record CreateUsuarioRequest(
+    string Nombre,
+    string Cargo,
+    string Email,
+    string Password,
+    string Rol
+);
+
+public record UpdateUsuarioEstadoRequest(
+    bool? Activo,
+    string? Rol
+);
+
 public record AuthResponse(
     bool Exito,
     string Mensaje,
