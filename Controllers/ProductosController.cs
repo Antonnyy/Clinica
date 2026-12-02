@@ -1,6 +1,8 @@
 using ClinicaApi.Data;
 using ClinicaApi.Models;
+using ClinicaApi.Services;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace ClinicaApi.Controllers;
 
@@ -8,183 +10,167 @@ namespace ClinicaApi.Controllers;
 [Route("api/[controller]")]
 public class ProductosController : ControllerBase
 {
+    private readonly ClinicaDbContext _db;
+    private readonly FirebaseService _firebaseService;
+
+    public ProductosController(ClinicaDbContext db, FirebaseService firebaseService)
+    {
+        _db = db;
+        _firebaseService = firebaseService;
+    }
+
     // GET: api/productos
     [HttpGet]
-    public ActionResult<IEnumerable<Producto>> GetAll()
+    public async Task<ActionResult<IEnumerable<Producto>>> GetAll()
     {
-        return Ok(ClinicaData.Productos);
+        var productos = await _db.Productos.OrderBy(p => p.Id).ToListAsync();
+        if (!productos.Any())
+        {
+            return Ok(ClinicaData.Productos);
+        }
+        return Ok(productos);
     }
 
     // GET: api/productos/{id}
     [HttpGet("{id:int}")]
-    public ActionResult<Producto> GetById(int id)
+    public async Task<ActionResult<Producto>> GetById(int id)
     {
-        var producto = ClinicaData.Productos.FirstOrDefault(x => x.Id == id);
+        var producto = await _db.Productos.FirstOrDefaultAsync(x => x.Id == id);
         if (producto == null)
         {
-            return NotFound(new
-            {
-                mensaje = $"No existe un producto con ID {id}"
-            });
+            producto = ClinicaData.Productos.FirstOrDefault(x => x.Id == id);
+        }
+
+        if (producto == null)
+        {
+            return NotFound(new { mensaje = $"No existe un producto con ID {id}" });
         }
         return Ok(producto);
     }
 
     // POST: api/productos
     [HttpPost]
-    public ActionResult<Producto> Create([FromBody] Producto nuevoProducto)
+    public async Task<ActionResult<Producto>> Create([FromBody] Producto nuevoProducto)
     {
         if (string.IsNullOrWhiteSpace(nuevoProducto.Codigo))
-        {
-            return BadRequest(new
-            {
-                mensaje = "El código es obligatorio"
-            });
-        }
+            return BadRequest(new { mensaje = "El código del producto es obligatorio" });
 
         if (string.IsNullOrWhiteSpace(nuevoProducto.Nombre))
-        {
-            return BadRequest(new
-            {
-                mensaje = "El nombre es obligatorio"
-            });
-        }
+            return BadRequest(new { mensaje = "El nombre del producto es obligatorio" });
 
         if (nuevoProducto.Precio < 0)
-        {
-            return BadRequest(new
-            {
-                mensaje = "El precio no puede ser negativo"
-            });
-        }
+            return BadRequest(new { mensaje = "El precio no puede ser negativo" });
 
         if (nuevoProducto.Stock < 0)
+            return BadRequest(new { mensaje = "El stock no puede ser negativo" });
+
+        var existeCodigo = await _db.Productos.AnyAsync(x => x.Codigo.ToUpper() == nuevoProducto.Codigo.ToUpper());
+        if (existeCodigo)
+            return Conflict(new { mensaje = $"Ya existe un producto con el código '{nuevoProducto.Codigo}'" });
+
+        _db.Productos.Add(nuevoProducto);
+        await _db.SaveChangesAsync();
+
+        if (_firebaseService.IsAvailable)
         {
-            return BadRequest(new
-            {
-                mensaje = "El stock no puede ser negativo"
-            });
+            await _firebaseService.GuardarProductoEnNubeAsync(nuevoProducto);
         }
 
-        if (nuevoProducto.Descuento < 0 || nuevoProducto.Descuento > 100)
+        // Sincronizar también la lista en memoria como fallback
+        if (!ClinicaData.Productos.Any(x => x.Codigo == nuevoProducto.Codigo))
         {
-            return BadRequest(new
-            {
-                mensaje = "El descuento debe estar entre 0 y 100"
-            });
+            nuevoProducto.Id = _db.Productos.Max(p => p.Id);
+            ClinicaData.Productos.Add(nuevoProducto);
         }
 
-        // Asignar ID autoincremental
-        nuevoProducto.Id = ClinicaData.Productos.Count == 0
-            ? 1
-            : ClinicaData.Productos.Max(x => x.Id) + 1;
-
-        // Si CategoriaId no viene asignada pero sí el nombre, mapearlo
-        if (nuevoProducto.CategoriaId == 0 && !string.IsNullOrWhiteSpace(nuevoProducto.Categoria))
-        {
-            var cat = ClinicaData.Categorias.FirstOrDefault(c =>
-                c.Nombre.Equals(nuevoProducto.Categoria, StringComparison.OrdinalIgnoreCase));
-            if (cat != null) nuevoProducto.CategoriaId = cat.Id;
-        }
-
-        ClinicaData.Productos.Add(nuevoProducto);
-
-        return CreatedAtAction(
-            nameof(GetById),
-            new { id = nuevoProducto.Id },
-            nuevoProducto
-        );
+        return CreatedAtAction(nameof(GetById), new { id = nuevoProducto.Id }, nuevoProducto);
     }
 
     // PUT: api/productos/{id}
     [HttpPut("{id:int}")]
-    public ActionResult<Producto> Update(int id, [FromBody] Producto datos)
+    public async Task<IActionResult> Update(int id, [FromBody] Producto productoActualizado)
     {
-        var producto = ClinicaData.Productos.FirstOrDefault(x => x.Id == id);
+        var producto = await _db.Productos.FirstOrDefaultAsync(x => x.Id == id);
         if (producto == null)
         {
-            return NotFound(new
-            {
-                mensaje = $"No existe un producto con ID {id}"
-            });
+            return NotFound(new { mensaje = $"No existe un producto con ID {id}" });
         }
 
-        if (string.IsNullOrWhiteSpace(datos.Codigo))
+        if (string.IsNullOrWhiteSpace(productoActualizado.Codigo))
+            return BadRequest(new { mensaje = "El código es obligatorio" });
+
+        if (string.IsNullOrWhiteSpace(productoActualizado.Nombre))
+            return BadRequest(new { mensaje = "El nombre es obligatorio" });
+
+        if (productoActualizado.Precio < 0)
+            return BadRequest(new { mensaje = "El precio no puede ser negativo" });
+
+        if (productoActualizado.Stock < 0)
+            return BadRequest(new { mensaje = "El stock no puede ser negativo" });
+
+        var codigoDuplicado = await _db.Productos.AnyAsync(x => x.Codigo.ToUpper() == productoActualizado.Codigo.ToUpper() && x.Id != id);
+        if (codigoDuplicado)
+            return Conflict(new { mensaje = $"El código '{productoActualizado.Codigo}' ya pertenece a otro producto" });
+
+        producto.Codigo = productoActualizado.Codigo;
+        producto.Nombre = productoActualizado.Nombre;
+        producto.CategoriaId = productoActualizado.CategoriaId;
+        producto.Categoria = productoActualizado.Categoria;
+        producto.Laboratorio = productoActualizado.Laboratorio;
+        producto.Presentacion = productoActualizado.Presentacion;
+        producto.Precio = productoActualizado.Precio;
+        producto.Descuento = productoActualizado.Descuento;
+        producto.Stock = productoActualizado.Stock;
+        producto.RequiereReceta = productoActualizado.RequiereReceta;
+        producto.Imagen = productoActualizado.Imagen;
+        producto.Descripcion = productoActualizado.Descripcion;
+
+        await _db.SaveChangesAsync();
+
+        if (_firebaseService.IsAvailable)
         {
-            return BadRequest(new
-            {
-                mensaje = "El código es obligatorio"
-            });
+            await _firebaseService.GuardarProductoEnNubeAsync(producto);
         }
 
-        if (string.IsNullOrWhiteSpace(datos.Nombre))
+        // Actualizar en memoria
+        var prodMem = ClinicaData.Productos.FirstOrDefault(x => x.Id == id);
+        if (prodMem != null)
         {
-            return BadRequest(new
-            {
-                mensaje = "El nombre es obligatorio"
-            });
+            prodMem.Codigo = producto.Codigo;
+            prodMem.Nombre = producto.Nombre;
+            prodMem.Precio = producto.Precio;
+            prodMem.Stock = producto.Stock;
+            prodMem.Categoria = producto.Categoria;
         }
-
-        if (datos.Precio < 0)
-        {
-            return BadRequest(new
-            {
-                mensaje = "El precio no puede ser negativo"
-            });
-        }
-
-        if (datos.Stock < 0)
-        {
-            return BadRequest(new
-            {
-                mensaje = "El stock no puede ser negativo"
-            });
-        }
-
-        if (datos.Descuento < 0 || datos.Descuento > 100)
-        {
-            return BadRequest(new
-            {
-                mensaje = "El descuento debe estar entre 0 y 100"
-            });
-        }
-
-        // Actualizar datos
-        producto.Codigo = datos.Codigo;
-        producto.Nombre = datos.Nombre;
-        producto.CategoriaId = datos.CategoriaId > 0 ? datos.CategoriaId : producto.CategoriaId;
-        producto.Categoria = string.IsNullOrWhiteSpace(datos.Categoria) ? producto.Categoria : datos.Categoria;
-        producto.Laboratorio = datos.Laboratorio ?? producto.Laboratorio;
-        producto.Presentacion = datos.Presentacion ?? producto.Presentacion;
-        producto.Precio = datos.Precio;
-        producto.Stock = datos.Stock;
-        producto.Descuento = datos.Descuento;
-        producto.RequiereReceta = datos.RequiereReceta;
-        producto.Imagen = datos.Imagen ?? producto.Imagen;
-        producto.Descripcion = datos.Descripcion ?? producto.Descripcion;
 
         return Ok(producto);
     }
 
     // DELETE: api/productos/{id}
     [HttpDelete("{id:int}")]
-    public ActionResult Delete(int id)
+    public async Task<IActionResult> Delete(int id)
     {
-        var producto = ClinicaData.Productos.FirstOrDefault(x => x.Id == id);
+        var producto = await _db.Productos.FirstOrDefaultAsync(x => x.Id == id);
         if (producto == null)
         {
-            return NotFound(new
-            {
-                mensaje = $"No existe un producto con ID {id}"
-            });
+            return NotFound(new { mensaje = $"No existe un producto con ID {id}" });
         }
 
-        ClinicaData.Productos.Remove(producto);
+        var codigoEliminado = producto.Codigo;
+        _db.Productos.Remove(producto);
+        await _db.SaveChangesAsync();
 
-        return Ok(new
+        if (_firebaseService.IsAvailable)
         {
-            mensaje = $"Producto con ID {id} eliminado correctamente",
-            eliminado = producto
-        });
+            await _firebaseService.EliminarProductoEnNubeAsync(codigoEliminado);
+        }
+
+        var prodMem = ClinicaData.Productos.FirstOrDefault(x => x.Id == id);
+        if (prodMem != null)
+        {
+            ClinicaData.Productos.Remove(prodMem);
+        }
+
+        return Ok(new { mensaje = "Producto eliminado correctamente", idEliminado = id });
     }
 }

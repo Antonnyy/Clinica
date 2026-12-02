@@ -5,3 +5,11 @@ obj/
 *.user
 *.suo
 *.DS_Store
+
+# Secretos y bases de datos locales (NUNCA subir a GitHub)
+firebase-key.json
+*firebase-adminsdk*.json
+ClinicaLocal.db
+ClinicaLocal.db-*
+.env
+.env.*
