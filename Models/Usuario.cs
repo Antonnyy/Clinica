@@ -16,10 +16,10 @@ public record LoginRequest(string Email, string Password);
 
 public record CreateUsuarioRequest(
     string Nombre,
-    string Cargo,
+    string? Cargo,
     string Email,
     string Password,
-    string Rol
+    string? Rol
 );
 
 public record UpdateUsuarioEstadoRequest(
